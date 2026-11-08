@@ -148,11 +148,11 @@ class ToolSpec:
 def resolve_tool_prefix(app: str, tool_prefix: str | None) -> str:
     """Resolve and normalize the prefix put in front of every generated tool name.
 
-    ``None`` keeps the historical ``f"{app}_"``, so clients that do not namespace
-    tools themselves never lose the CLI's name. An empty string means no prefix at
-    all, and any other value is used verbatim after normalization. Spaces and
-    hyphens become ``_``, and a trailing ``_`` is appended unless the result is
-    empty or already ends with one.
+    An empty string (the default) means no prefix at all, so the tool name is the
+    command path alone. ``None`` restores the historical ``f"{app}_"``, for clients
+    that show a flat list of tool names with no other context. Any other value is
+    used verbatim after normalization. Spaces and hyphens become ``_``, and a
+    trailing ``_`` is appended unless the result is empty or already ends with one.
 
     :param app: the CLI executable name, used when ``tool_prefix`` is ``None``.
     :param tool_prefix: the requested prefix; ``None`` for ``f"{app}_"``.
@@ -167,9 +167,7 @@ def resolve_tool_prefix(app: str, tool_prefix: str | None) -> str:
     if normalized and not normalized.endswith("_"):
         normalized += "_"
     if normalized and not normalized.rstrip("_").isidentifier():
-        raise ValueError(
-            f"tool_prefix {requested!r} (normalized to {normalized!r}) is not a valid Python identifier"
-        )
+        raise ValueError(f"tool_prefix {requested!r} (normalized to {normalized!r}) is not a valid Python identifier")
     return normalized
 
 
@@ -181,7 +179,7 @@ def generate_tools(
     exclude: frozenset[tuple[str, ...]] = frozenset(),
     include: tuple[tuple[str, ...], ...] | None = None,
     inherit_group_options: bool = True,
-    tool_prefix: str | None = None,
+    tool_prefix: str | None = "",
 ) -> list[Tool]:
     """Build one typed MCP tool for every leaf command of ``cli``.
 
@@ -198,8 +196,8 @@ def generate_tools(
         the tools it was meant to select, not the server.
     :param inherit_group_options: whether options declared on ancestor groups are
         added to every leaf tool below them.
-    :param tool_prefix: prefix for the generated tool names; ``None`` for
-        ``f"{app}_"``, ``""`` for none. Normalized once by
+    :param tool_prefix: prefix for the generated tool names; ``""`` (the default)
+        for none, ``None`` for ``f"{app}_"``. Normalized once by
         :func:`resolve_tool_prefix`.
     :returns: the tools, in command-tree order. Empty if ``cli`` is ``None``, so the
         server still starts with its shell tools. A leaf that cannot be exposed costs

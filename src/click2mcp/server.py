@@ -109,9 +109,8 @@ before they run when they are listed in `exclude`; do not retry them.
 class ClickMCP:
     """Expose a Click CLI as a typed MCP server.
 
-    :param app: the CLI executable name; also the default tool-name prefix
-        (``{app}_{path}``), the MCP server name, and the ``--groups`` parser's
-        ``prog`` prefix (``{app}-mcp``).
+    :param app: the CLI executable name, the MCP server name, and the ``--groups``
+        parser's ``prog`` prefix (``{app}-mcp``).
     :param cli: the root :class:`click.Group`, a zero-argument callable returning
         one (or ``None``), or ``None``. A callable is resolved once, and any
         exception while resolving it costs the typed tools but not the server.
@@ -125,9 +124,9 @@ class ClickMCP:
     :param run_description: description for ``{app}_run``; generic when ``None``.
     :param inherit_group_options: whether options declared on ancestor groups are
         exposed on each leaf tool and emitted before the sub-command they lead to.
-    :param tool_prefix: prefix for the generated typed tool names. ``None`` keeps
-        ``f"{app}_"``; ``""`` drops the prefix entirely; any other value is
-        normalized by :func:`resolve_tool_prefix`. The ``{app}_help`` and
+    :param tool_prefix: prefix for the generated typed tool names. ``""`` (the
+        default) drops the prefix entirely; ``None`` keeps ``f"{app}_"``; any other
+        value is normalized by :func:`resolve_tool_prefix`. The ``{app}_help`` and
         ``{app}_run`` escape hatches always keep the ``{app}_`` prefix: ``help``
         and ``run`` are generic verbs that would collide with real subcommands of
         the same name.
@@ -169,7 +168,7 @@ class ClickMCP:
         help_description: str | None = None,
         run_description: str | None = None,
         inherit_group_options: bool = True,
-        tool_prefix: str | None = None,
+        tool_prefix: str | None = "",
         transport: str = "stdio",
         host: str = "127.0.0.1",
         port: int = 8000,

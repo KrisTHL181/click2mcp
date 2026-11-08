@@ -94,11 +94,11 @@ def cli() -> click.Group:
 def test_escape_hatches_toggle(cli: click.Group) -> None:
     """Both escape hatches are present by default and absent when disabled."""
     enabled = ClickMCP(app="mycli", cli=cli, invoke=Recorder())
-    assert set(_tools(enabled.server)) == {"mycli_admin_secret", "mycli_greet", "mycli_help", "mycli_run"}
+    assert set(_tools(enabled.server)) == {"admin_secret", "greet", "mycli_help", "mycli_run"}
     assert "mycli_run" in enabled.server.instructions
 
     disabled = ClickMCP(app="mycli", cli=cli, invoke=Recorder(), escape_hatches=False)
-    assert set(_tools(disabled.server)) == {"mycli_admin_secret", "mycli_greet"}
+    assert set(_tools(disabled.server)) == {"admin_secret", "greet"}
     assert "mycli_run" not in disabled.server.instructions
     assert "mycli_help" not in disabled.server.instructions
 
@@ -114,7 +114,7 @@ def test_run_refuses_excluded_paths_and_empty_commands(cli: click.Group) -> None
     )
     tools = _tools(bridge.server)
     # The excluded leaf is absent from the typed tools, too.
-    assert "mycli_admin_secret" not in tools
+    assert "admin_secret" not in tools
 
     run_tool = tools["mycli_run"]
     with pytest.raises(ToolError, match="full-screen"):
@@ -367,17 +367,17 @@ def test_build_server_include_narrows_tools(cli: click.Group) -> None:
     """``build_server(include=...)`` overrides the constructor's include."""
     bridge = ClickMCP(app="mycli", cli=cli, invoke=Recorder())
     assert set(_tools(bridge.build_server())) == {
-        "mycli_admin_secret",
-        "mycli_greet",
+        "admin_secret",
+        "greet",
         "mycli_help",
         "mycli_run",
     }
 
     narrowed = bridge.build_server(include=(("admin",),))
-    assert set(_tools(narrowed)) == {"mycli_admin_secret", "mycli_help", "mycli_run"}
+    assert set(_tools(narrowed)) == {"admin_secret", "mycli_help", "mycli_run"}
 
     constructor_narrowed = ClickMCP(app="mycli", cli=cli, include=(("greet",),), invoke=Recorder())
-    assert set(_tools(constructor_narrowed.server)) == {"mycli_greet", "mycli_help", "mycli_run"}
+    assert set(_tools(constructor_narrowed.server)) == {"greet", "mycli_help", "mycli_run"}
 
 
 def test_custom_invoke_is_shared_by_tools_and_hatches(cli: click.Group) -> None:
@@ -386,7 +386,7 @@ def test_custom_invoke_is_shared_by_tools_and_hatches(cli: click.Group) -> None:
     bridge = ClickMCP(app="mycli", cli=cli, invoke=recorder)
     tools = _tools(bridge.server)
 
-    assert tools["mycli_greet"].fn(name="n") == "result"
+    assert tools["greet"].fn(name="n") == "result"
     assert tools["mycli_run"].fn(args="greet n") == "result"
     assert tools["mycli_help"].fn(path="admin") == "result"
 
@@ -415,7 +415,7 @@ def test_callable_cli_is_resolved_once(cli: click.Group) -> None:
 
     bridge = ClickMCP(app="mycli", cli=load, invoke=Recorder())
     assert calls == [1]
-    assert "mycli_greet" in _tools(bridge.server)
+    assert "greet" in _tools(bridge.server)
 
 
 def test_failed_cli_loader_serves_escape_hatches(caplog: pytest.LogCaptureFixture) -> None:
@@ -439,15 +439,15 @@ def test_empty_tool_prefix_keeps_escape_hatches_prefixed(cli: click.Group) -> No
 
 def test_instructions_use_the_resolved_prefix(cli: click.Group) -> None:
     """The default instructions name tools the server actually exposes."""
-    unprefixed = ClickMCP(app="mycli", cli=cli, invoke=Recorder(), tool_prefix="")
-    assert "`browse_following_users`" in unprefixed.server.instructions
-    assert "mycli_browse_following_users" not in unprefixed.server.instructions
-    # The escape hatches keep their app prefix even with no typed-tool prefix.
-    assert "`mycli_help(path)`" in unprefixed.server.instructions
-    assert "`mycli_run(args)`" in unprefixed.server.instructions
-
     default = ClickMCP(app="mycli", cli=cli, invoke=Recorder())
-    assert "`mycli_browse_following_users`" in default.server.instructions
+    assert "`browse_following_users`" in default.server.instructions
+    assert "mycli_browse_following_users" not in default.server.instructions
+    # The escape hatches keep their app prefix even with no typed-tool prefix.
+    assert "`mycli_help(path)`" in default.server.instructions
+    assert "`mycli_run(args)`" in default.server.instructions
+
+    legacy = ClickMCP(app="mycli", cli=cli, invoke=Recorder(), tool_prefix=None)
+    assert "`mycli_browse_following_users`" in legacy.server.instructions
 
     custom = ClickMCP(app="mycli", cli=cli, invoke=Recorder(), tool_prefix="auto")
     assert "`auto_browse_following_users`" in custom.server.instructions

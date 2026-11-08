@@ -66,7 +66,7 @@ hatches. `module="mycli.main"` is the fallback launcher used when no installed
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `app` | required | CLI executable name, default tool-name prefix (see `tool_prefix`), MCP server name, and `{app}-mcp` program name. |
+| `app` | required | CLI executable name, MCP server name, and `{app}-mcp` program name. |
 | `cli` | required | Root `click.Group`, zero-arg callable returning one, or `None`. |
 | `module` | `None` | Module passed to `python -m` when no executable is found. Required if `app` is not installed and no `launcher` is given. |
 | `instructions` | generic template | MCP server instructions; used verbatim when supplied. |
@@ -76,7 +76,7 @@ hatches. `module="mycli.main"` is the fallback launcher used when no installed
 | `help_description` | generic | Description override for `{app}_help`. |
 | `run_description` | generic | Description override for `{app}_run`. |
 | `inherit_group_options` | `True` | Expose options declared on ancestor groups on every leaf tool below them. |
-| `tool_prefix` | `None` | Prefix for generated typed tool names: `None` keeps `{app}_`, `""` drops it, any other value is normalized (`-`/space to `_`, trailing `_` added). Must form a Python identifier. `{app}_help`/`{app}_run` keep their prefix regardless. |
+| `tool_prefix` | `""` | Prefix for generated typed tool names: `""` (the default) names them after the command path alone, `None` keeps `{app}_`, any other value is normalized (`-`/space to `_`, trailing `_` added). Must form a Python identifier. `{app}_help`/`{app}_run` keep their prefix regardless. |
 | `transport` | `"stdio"` | Default MCP transport for `run()`: `"stdio"` or `"streamable-http"`. |
 | `host` | `"127.0.0.1"` | Default Streamable HTTP bind address. |
 | `port` | `8000` | Default Streamable HTTP TCP port. |
@@ -98,17 +98,17 @@ script next to the running interpreter, `shutil.which(app)`, then
 
 **Tool generation.** Every leaf command becomes one tool. Spaces and hyphens in the
 command path turn into `_`, so `mycli browse following users` is
-`mycli_browse_following_users`, and the description ends with the exact CLI
-spelling. `--groups` restricts the typed tools to the named subtrees, written with
-dots or spaces. An empty entry is rejected.
+`browse_following_users` (see `tool_prefix` to add a prefix), and the description
+ends with the exact CLI spelling. `--groups` restricts the typed tools to the named
+subtrees, written with dots or spaces. An empty entry is rejected.
 
-**Tool names and client namespacing.** The `{app}_` prefix is on by default because
-many MCP clients show a flat list of tool names with no other context. Some clients
-namespace tools themselves — Claude Code registers each one as
-`mcp__<server>__<tool>` — so the prefix duplicates the server name on screen. Set
-`tool_prefix=""` to name the typed tools after the command path alone
-(`browse_following_users`); any other value replaces the prefix, normalized like a
-command path. This applies to the generated typed tools only: `{app}_help` and
+**Tool names and client namespacing.** Typed tools are named after the command path
+alone (`browse_following_users`) by default, because clients such as Claude Code
+already namespace them as `mcp__<server>__<tool>`, and a `{app}_` prefix would
+therefore repeat the server name on screen. Set `tool_prefix=None` for the
+historical `mycli_browse_following_users` name, for clients that show a flat list
+of tools with no other context; any other value replaces the prefix, normalized
+like a command path. This applies to the generated typed tools only: `{app}_help` and
 `{app}_run` always keep the `{app}_` prefix, because `help` and `run` are generic
 verbs that would collide with real subcommands of the same name.
 

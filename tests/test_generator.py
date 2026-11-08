@@ -81,7 +81,7 @@ def test_tool_name_description_and_signature(rich_cli: click.Group) -> None:
     recorder = Recorder()
     tools = generate_tools(cli=rich_cli, invoke=recorder, app="mycli")
 
-    assert [tool.name for tool in tools] == ["mycli_all_types"]
+    assert [tool.name for tool in tools] == ["all_types"]
     tool = tools[0]
     assert tool.description == "Do a thing.\n\nCLI: mycli all-types [ARGS] [OPTIONS]"
 
@@ -114,7 +114,7 @@ def test_tool_name_description_and_signature(rich_cli: click.Group) -> None:
 def test_defaults_and_unset_sentinel(rich_cli: click.Group) -> None:
     """Click defaults appear, None becomes nullable, and the sentinel never leaks."""
     recorder = Recorder()
-    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "mycli_all_types")
+    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "all_types")
     signature = inspect.signature(tool.fn)
     properties = tool.parameters["properties"]
 
@@ -136,7 +136,7 @@ def test_defaults_and_unset_sentinel(rich_cli: click.Group) -> None:
 def test_argv_rendering_through_tool_call(rich_cli: click.Group) -> None:
     """Options precede ``--``, values are one token, repeats expand, defaults drop."""
     recorder = Recorder(stdout="result")
-    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "mycli_all_types")
+    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "all_types")
 
     assert (
         tool.fn(
@@ -187,7 +187,7 @@ def test_dual_flag_negative_spelling() -> None:
         """Run."""
 
     recorder = Recorder()
-    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "mycli_run")
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "run")
 
     tool.fn(cache=False)
     assert recorder.calls[-1] == ["run", "--no-cache"]
@@ -215,7 +215,7 @@ def test_name_collision_skips_only_that_command(caplog: pytest.LogCaptureFixture
     with caplog.at_level(logging.WARNING, logger="click2mcp.generator"):
         tools = generate_tools(cli=cli, invoke=Recorder(), app="mycli")
 
-    assert [tool.name for tool in tools] == ["mycli_good"]
+    assert [tool.name for tool in tools] == ["good"]
     assert any("skipping" in record.message for record in caplog.records)
 
 
@@ -240,10 +240,10 @@ def test_exclude_and_include(caplog: pytest.LogCaptureFixture) -> None:
 
     recorder = Recorder()
     excluded = generate_tools(cli=cli, invoke=recorder, app="mycli", exclude=frozenset({("admin",)}))
-    assert [tool.name for tool in excluded] == ["mycli_public"]
+    assert [tool.name for tool in excluded] == ["public"]
 
     included = generate_tools(cli=cli, invoke=recorder, app="mycli", include=(("admin",),))
-    assert [tool.name for tool in included] == ["mycli_admin_secret"]
+    assert [tool.name for tool in included] == ["admin_secret"]
 
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="click2mcp.generator"):
@@ -293,7 +293,7 @@ def test_inherited_group_options(nested_cli: click.Group) -> None:
     """Ancestor options are exposed and emitted at their command path level."""
     recorder = Recorder()
     tools = generate_tools(cli=nested_cli, invoke=recorder, app="mycli")
-    run_tool = _tool(tools, "mycli_sub_run")
+    run_tool = _tool(tools, "sub_run")
     signature = inspect.signature(run_tool.fn)
 
     assert "profile" in signature.parameters
@@ -305,7 +305,7 @@ def test_inherited_group_options(nested_cli: click.Group) -> None:
 
     # A leaf option with the same kwarg wins over the inherited root option, so the
     # flag is emitted after the sub-command, not before it.
-    shadow_tool = _tool(tools, "mycli_sub_shadow")
+    shadow_tool = _tool(tools, "sub_shadow")
     shadow_tool.fn(verbose=True, n="n")
     assert recorder.calls[-1] == ["sub", "shadow", "--verbose", "--", "n"]
 
@@ -313,14 +313,14 @@ def test_inherited_group_options(nested_cli: click.Group) -> None:
 def test_inherit_group_options_can_be_disabled(nested_cli: click.Group) -> None:
     """``inherit_group_options=False`` exposes only the leaf's own parameters."""
     tools = generate_tools(cli=nested_cli, invoke=Recorder(), app="mycli", inherit_group_options=False)
-    signature = inspect.signature(_tool(tools, "mycli_sub_run").fn)
+    signature = inspect.signature(_tool(tools, "sub_run").fn)
     assert list(signature.parameters) == ["n"]
 
 
 def test_runner_routes_to_invoke_and_raises_tool_error(rich_cli: click.Group) -> None:
     """The generated body calls the injected runner and surfaces failures as ToolError."""
     recorder = Recorder(returncode=2, stdout="", stderr="boom")
-    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "mycli_all_types")
+    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "all_types")
 
     with pytest.raises(ToolError) as excinfo:
         tool.fn(name="n", token="t")
@@ -345,7 +345,7 @@ def test_prompted_options_are_required() -> None:
         """Log in."""
 
     recorder = Recorder()
-    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "mycli_login")
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "login")
 
     assert set(tool.parameters["required"]) == {"phone", "password"}
     # Required params must not be widened to ``string | null``.
@@ -363,7 +363,13 @@ def test_prompted_options_are_required() -> None:
     assert recorder.calls[-1] == ["login", "--phone=123", "--password=secret"]
 
 
-def test_tool_prefix_defaults_to_app(rich_cli: click.Group) -> None:
+def test_tool_prefix_defaults_to_empty(rich_cli: click.Group) -> None:
+    """The default names the tool after the command path alone."""
+    tools = generate_tools(cli=rich_cli, invoke=Recorder(), app="mycli")
+    assert [tool.name for tool in tools] == ["all_types"]
+
+
+def test_none_tool_prefix_keeps_app(rich_cli: click.Group) -> None:
     """``tool_prefix=None`` keeps the historical ``{app}_`` name."""
     tools = generate_tools(cli=rich_cli, invoke=Recorder(), app="mycli", tool_prefix=None)
     assert [tool.name for tool in tools] == ["mycli_all_types"]
@@ -381,12 +387,12 @@ def test_custom_tool_prefix_is_normalized(rich_cli: click.Group) -> None:
     assert [tool.name for tool in generate_tools(cli=rich_cli, invoke=recorder, app="mycli", tool_prefix="auto")] == [
         "auto_all_types"
     ]
-    assert [
-        tool.name for tool in generate_tools(cli=rich_cli, invoke=recorder, app="mycli", tool_prefix="au-to")
-    ] == ["au_to_all_types"]
-    assert [
-        tool.name for tool in generate_tools(cli=rich_cli, invoke=recorder, app="mycli", tool_prefix="my cli")
-    ] == ["my_cli_all_types"]
+    assert [tool.name for tool in generate_tools(cli=rich_cli, invoke=recorder, app="mycli", tool_prefix="au-to")] == [
+        "au_to_all_types"
+    ]
+    assert [tool.name for tool in generate_tools(cli=rich_cli, invoke=recorder, app="mycli", tool_prefix="my cli")] == [
+        "my_cli_all_types"
+    ]
 
 
 def test_invalid_tool_prefix_raises(rich_cli: click.Group) -> None:
