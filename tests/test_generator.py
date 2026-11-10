@@ -94,7 +94,6 @@ def test_tool_name_description_and_signature(rich_cli: click.Group) -> None:
     assert "long_name" in names
     assert signature.parameters["long_name"].annotation == (str | None)
     assert signature.parameters["color"].annotation == Literal["red", "green"]
-    assert signature.parameters["count"].annotation is int
     assert signature.parameters["flag"].annotation is bool
     assert signature.parameters["tag"].annotation == (list[str] | None)
     assert signature.parameters["files"].annotation == (list[str] | None)
@@ -102,6 +101,8 @@ def test_tool_name_description_and_signature(rich_cli: click.Group) -> None:
     properties = tool.parameters["properties"]
     assert properties["color"]["enum"] == ["red", "green"]
     assert properties["count"]["type"] == "integer"
+    assert properties["count"]["minimum"] == 1
+    assert properties["count"]["maximum"] == 10
     assert properties["flag"]["type"] == "boolean"
     assert properties["tag"]["anyOf"][0]["type"] == "array"
     assert properties["files"]["anyOf"][0]["type"] == "array"
@@ -421,3 +422,282 @@ def test_empty_prefix_collision_skips_only_that_command(caplog: pytest.LogCaptur
 
     assert [tool.name for tool in tools] == ["a_b"]
     assert any("already used by" in record.message for record in caplog.records)
+
+
+def _value_schema(property_schema: dict) -> dict:
+    """Return the non-null branch of an optional property schema.
+
+    :param property_schema: one entry from a tool's ``properties``.
+    :returns: the branch describing the value itself.
+    """
+    for branch in property_schema.get("anyOf", (property_schema,)):
+        if branch.get("type") in {"integer", "number", "string", "array", "boolean"}:
+            return branch
+    raise AssertionError(f"no value branch in {property_schema!r}")
+
+
+def test_hidden_commands_and_groups_are_skipped_by_default() -> None:
+    """Hidden leaves vanish, and a hidden group prunes its subtree; opt in to expose."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command("hidden-leaf", hidden=True)
+    def hidden_leaf() -> None:
+        """Hidden leaf."""
+
+    @cli.command("visible")
+    def visible() -> None:
+        """Visible."""
+
+    @cli.group("hidden-group", hidden=True)
+    def hidden_group() -> None:
+        """Hidden group."""
+
+    @hidden_group.command("child")
+    def hidden_child() -> None:
+        """Hidden child."""
+
+    @cli.group("visible-group")
+    def visible_group() -> None:
+        """Visible group."""
+
+    @visible_group.command("child")
+    def visible_child() -> None:
+        """Visible child."""
+
+    recorder = Recorder()
+    default = generate_tools(cli=cli, invoke=recorder, app="mycli")
+    assert {tool.name for tool in default} == {"visible", "visible_group_child"}
+
+    included = generate_tools(cli=cli, invoke=recorder, app="mycli", include_hidden=True)
+    assert {tool.name for tool in included} == {
+        "hidden_leaf",
+        "visible",
+        "hidden_group_child",
+        "visible_group_child",
+    }
+
+
+def test_tuple_option_is_a_fixed_length_array() -> None:
+    """``type=(int, int)`` becomes a two-integer tuple and is spelled as two tokens."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.option("--point", type=(int, int))
+    def cmd(point) -> None:
+        """Point."""
+
+    recorder = Recorder()
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "cmd")
+    schema = _value_schema(tool.parameters["properties"]["point"])
+
+    assert schema["type"] == "array"
+    assert schema["prefixItems"] == [{"type": "integer"}, {"type": "integer"}]
+    assert schema["minItems"] == 2
+
+    tool.fn(point=(1, 2))
+    assert recorder.calls[-1] == ["cmd", "--point=1", "2"]
+
+    tool.fn(point=(-1, -2))
+    assert recorder.calls[-1] == ["cmd", "--point=-1", "-2"]
+
+
+def test_heterogeneous_and_repeated_tuple_options() -> None:
+    """Tuple elements keep their own types, and a repeated tuple repeats the option."""
+    recorder = Recorder()
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.option("--pair", type=(str, int), multiple=True)
+    def cmd(pair) -> None:
+        """Pair."""
+
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "cmd")
+    schema = _value_schema(tool.parameters["properties"]["pair"])
+
+    assert schema["type"] == "array"
+    assert schema["items"]["prefixItems"] == [{"type": "string"}, {"type": "integer"}]
+
+    tool.fn(pair=[("a", 5), ("b", -6)])
+    assert recorder.calls[-1] == ["cmd", "--pair=a", "5", "--pair=b", "-6"]
+
+
+def test_positional_nargs_places_every_value_after_separator() -> None:
+    """A ``nargs=2`` positional is a tuple in the schema and two tokens in argv."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.argument("coords", nargs=2, type=int)
+    def cmd(coords) -> None:
+        """Coords."""
+
+    recorder = Recorder()
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "cmd")
+
+    assert inspect.signature(tool.fn).parameters["coords"].annotation == tuple[int, int]
+    assert tool.parameters["properties"]["coords"]["prefixItems"] == [{"type": "integer"}] * 2
+
+    tool.fn(coords=(1, 2))
+    assert recorder.calls[-1] == ["cmd", "--", "1", "2"]
+
+
+def test_count_option_repeats_the_bare_flag() -> None:
+    """``count=True`` yields an integer and one flag per increment, never ``=N``."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.option("--verbose", count=True)
+    def cmd(verbose) -> None:
+        """Run."""
+
+    recorder = Recorder()
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "cmd")
+    schema = tool.parameters["properties"]["verbose"]
+
+    assert schema["type"] == "integer"
+    assert schema["minimum"] == 0
+
+    tool.fn(verbose=3)
+    assert recorder.calls[-1] == ["cmd", "--verbose", "--verbose", "--verbose"]
+    assert "--verbose=3" not in recorder.calls[-1]
+
+    tool.fn(verbose=0)
+    assert recorder.calls[-1] == ["cmd"]
+
+
+def test_numeric_range_constraints() -> None:
+    """Closed ranges carry min/max, open ranges exclusive bounds, clamping has none."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.option("--closed", type=click.IntRange(1, 10))
+    @click.option("--open", type=click.IntRange(min=1, min_open=True, max=10, max_open=True))
+    @click.option("--clamped", type=click.IntRange(0, 10, clamp=True))
+    @click.option("--ratio", type=click.FloatRange(0.5, 2.5))
+    def cmd(closed, open, clamped, ratio) -> None:
+        """Ranges."""
+
+    tool = _tool(generate_tools(cli=cli, invoke=Recorder(), app="mycli"), "cmd")
+    properties = tool.parameters["properties"]
+
+    closed = _value_schema(properties["closed"])
+    assert closed["type"] == "integer"
+    assert closed["minimum"] == 1
+    assert closed["maximum"] == 10
+
+    opened = _value_schema(properties["open"])
+    assert opened["exclusiveMinimum"] == 1
+    assert opened["exclusiveMaximum"] == 10
+
+    clamped = _value_schema(properties["clamped"])
+    assert clamped["type"] == "integer"
+    assert "minimum" not in clamped
+    assert "maximum" not in clamped
+    assert "Clamped" in properties["clamped"]["description"]
+
+    ratio = _value_schema(properties["ratio"])
+    assert ratio["type"] == "number"
+    assert ratio["minimum"] == 0.5
+    assert ratio["maximum"] == 2.5
+    assert "title" not in properties["ratio"]
+
+
+def test_case_insensitive_choice_is_a_plain_string() -> None:
+    """Click normalizes casing, so the schema must not pin spelling in a ``Literal``."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.option("--pick", type=click.Choice(["Foo", "bar"], case_sensitive=False))
+    def cmd(pick) -> None:
+        """Pick."""
+
+    tool = _tool(generate_tools(cli=cli, invoke=Recorder(), app="mycli"), "cmd")
+    schema = tool.parameters["properties"]["pick"]
+
+    assert inspect.signature(tool.fn).parameters["pick"].annotation == (str | None)
+    assert "enum" not in schema
+    assert all("enum" not in branch for branch in schema.get("anyOf", ()))
+    assert "Case-insensitive" in schema["description"]
+    assert "Foo, bar" in schema["description"]
+
+
+def test_path_and_datetime_types_get_descriptions() -> None:
+    """Type constraints a JSON Schema cannot express still reach the model."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.option("--dir", type=click.Path(exists=True, file_okay=False))
+    @click.option("--when", type=click.DateTime())
+    def cmd(dir, when) -> None:
+        """Types."""
+
+    tool = _tool(generate_tools(cli=cli, invoke=Recorder(), app="mycli"), "cmd")
+    properties = tool.parameters["properties"]
+
+    assert "existing directory" in properties["dir"]["description"]
+    assert "%Y-%m-%d" in properties["when"]["description"]
+
+
+def test_plain_root_command_is_one_tool_named_after_the_app() -> None:
+    """Any ``click.Command`` works as the root, including one with no group."""
+
+    @click.command()
+    @click.argument("n", type=int)
+    def mycli(n) -> None:
+        """Do it."""
+
+    recorder = Recorder()
+    tools = generate_tools(cli=mycli, invoke=recorder, app="mycli")
+
+    assert [tool.name for tool in tools] == ["mycli"]
+    assert tools[0].description == "Do it.\n\nCLI: mycli [ARGS] [OPTIONS]"
+
+    tools[0].fn(n=1)
+    assert recorder.calls[-1] == ["--", "1"]
+
+
+def test_chain_group_still_exposes_one_tool_per_subcommand() -> None:
+    """``chain=True`` does not merge subcommands; each leaf stays its own tool."""
+
+    @click.group(chain=True)
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    def first() -> None:
+        """First."""
+
+    @cli.command()
+    def second() -> None:
+        """Second."""
+
+    recorder = Recorder()
+    tools = generate_tools(cli=cli, invoke=recorder, app="mycli")
+    assert {tool.name for tool in tools} == {"first", "second"}
+
+    _tool(tools, "first").fn()
+    _tool(tools, "second").fn()
+    assert recorder.calls == [["first"], ["second"]]

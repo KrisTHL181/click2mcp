@@ -57,7 +57,7 @@ mycli-mcp --transport streamable-http --port 8000
 claude mcp add --transport http mycli http://127.0.0.1:8000/mcp
 ```
 
-`cli` can also be a zero-argument callable that returns the root group or `None`.
+`cli` can also be a zero-argument callable that returns the root command or `None`.
 It is resolved once. If it raises, the server still starts with only the escape
 hatches. `module="mycli.main"` is the fallback launcher used when no installed
 `mycli` executable can be found.
@@ -67,11 +67,12 @@ hatches. `module="mycli.main"` is the fallback launcher used when no installed
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `app` | required | CLI executable name, MCP server name, and `{app}-mcp` program name. |
-| `cli` | required | Root `click.Group`, zero-arg callable returning one, or `None`. |
+| `cli` | required | Root `click.Command` (a group or a single command), zero-arg callable returning one, or `None`. |
 | `module` | `None` | Module passed to `python -m` when no executable is found. Required if `app` is not installed and no `launcher` is given. |
 | `instructions` | generic template | MCP server instructions; used verbatim when supplied. |
 | `exclude` | `frozenset()` | Command paths omitted from the typed tools and refused by `{app}_run`. |
 | `include` | `None` | Command path prefixes to expose; `None` exposes every leaf outside `exclude`. |
+| `include_hidden` | `False` | Also expose commands and groups marked `hidden=True`; a hidden group takes its whole subtree with it. |
 | `escape_hatches` | `True` | Register `{app}_help` and `{app}_run`. |
 | `help_description` | generic | Description override for `{app}_help`. |
 | `run_description` | generic | Description override for `{app}_run`. |
@@ -100,7 +101,22 @@ script next to the running interpreter, `shutil.which(app)`, then
 command path turn into `_`, so `mycli browse following users` is
 `browse_following_users` (see `tool_prefix` to add a prefix), and the description
 ends with the exact CLI spelling. `--groups` restricts the typed tools to the named
-subtrees, written with dots or spaces. An empty entry is rejected.
+subtrees, written with dots or spaces. An empty entry is rejected. Commands and
+groups marked `hidden=True` are skipped, subtree included, unless `include_hidden`
+is set (or `--include-hidden` is passed to `run()`); a `chain=True` group still
+yields one tool per subcommand. A plain `click.Command` works as the root too, and
+then the root command's parameters become the tool named after the app.
+
+**Click semantics.** Tuple options (`type=(int, int)`) and positionals with
+`nargs > 1` are exposed as fixed-length tuples, heterogeneous element types
+included, and spelled back as `--point=1 2`. `count=True` options are integers and
+emit one bare flag per increment, never `--verbose=3`. Non-clamping
+`IntRange`/`FloatRange` bounds become `minimum`/`maximum` (or the exclusive
+equivalents); clamping ranges accept out-of-range input, so they carry no schema
+bounds and a "Clamped to ..." description instead, since click clamps the value.
+`Path` and `DateTime` types add a description naming their constraints and accepted
+formats, and a case-insensitive `Choice` is exposed as a plain string with its
+allowed values listed rather than a `Literal` that would reject another casing.
 
 **Tool names and client namespacing.** Typed tools are named after the command path
 alone (`browse_following_users`) by default, because clients such as Claude Code
@@ -139,7 +155,9 @@ order is preserved.
 server-side timeout, and the child's stdin is `/dev/null`, so it cannot read the
 JSON-RPC stream; deciding when to give up is the MCP client's job. Options are
 passed as one token, `--long=value`, never `--long value`, and repeated options are
-repeated. Positionals follow an end-of-options `--` in declaration order, so values
+repeated. A multi-value option keeps its first value glued to the `=`, with the
+remaining values following as separate tokens (`--point=1 2`), so negatives
+survive. Positionals follow an end-of-options `--` in declaration order, so values
 that begin with `-` survive. Full-screen TUIs and endless streams cannot work over
 MCP. List them in `exclude`, because nothing here kills a subprocess and
 `{app}_run` refuses excluded paths before spawning.

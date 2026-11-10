@@ -111,9 +111,10 @@ class ClickMCP:
 
     :param app: the CLI executable name, the MCP server name, and the ``--groups``
         parser's ``prog`` prefix (``{app}-mcp``).
-    :param cli: the root :class:`click.Group`, a zero-argument callable returning
-        one (or ``None``), or ``None``. A callable is resolved once, and any
-        exception while resolving it costs the typed tools but not the server.
+    :param cli: the root :class:`click.Command` (a group, or a single command), a
+        zero-argument callable returning one (or ``None``), or ``None``. A callable
+        is resolved once, and any exception while resolving it costs the typed tools
+        but not the server.
     :param module: module name for the ``python -m`` launcher fallback.
     :param instructions: server instructions; a generic template when ``None``.
     :param exclude: command paths to leave out of the typed tools and refuse in
@@ -124,6 +125,9 @@ class ClickMCP:
     :param run_description: description for ``{app}_run``; generic when ``None``.
     :param inherit_group_options: whether options declared on ancestor groups are
         exposed on each leaf tool and emitted before the sub-command they lead to.
+    :param include_hidden: whether to expose commands and groups marked
+        ``hidden=True``; ``False`` by default, matching click's help output. A hidden
+        group takes its whole subtree with it.
     :param tool_prefix: prefix for the generated typed tool names. ``""`` (the
         default) drops the prefix entirely; ``None`` keeps ``f"{app}_"``; any other
         value is normalized by :func:`resolve_tool_prefix`. The ``{app}_help`` and
@@ -159,7 +163,7 @@ class ClickMCP:
         self,
         *,
         app: str,
-        cli: click.Group | Callable[[], click.Group | None] | None,
+        cli: click.Command | Callable[[], click.Command | None] | None,
         module: str | None = None,
         instructions: str | None = None,
         exclude: frozenset[tuple[str, ...]] = frozenset(),
@@ -168,6 +172,7 @@ class ClickMCP:
         help_description: str | None = None,
         run_description: str | None = None,
         inherit_group_options: bool = True,
+        include_hidden: bool = False,
         tool_prefix: str | None = "",
         transport: str = "stdio",
         host: str = "127.0.0.1",
@@ -188,6 +193,7 @@ class ClickMCP:
         self.include = include
         self.escape_hatches = escape_hatches
         self.inherit_group_options = inherit_group_options
+        self.include_hidden = include_hidden
         if transport not in _TRANSPORTS:
             raise ValueError(f"transport must be one of {', '.join(_TRANSPORTS)}; got {transport!r}")
         self.transport = transport
@@ -200,7 +206,9 @@ class ClickMCP:
         self._launcher = list(launcher) if launcher is not None else None
         self._env = dict(env or {})
 
-        if cli is not None and not isinstance(cli, click.Group) and callable(cli):
+        # A click.Command is itself callable — calling one runs the CLI — so a loader
+        # is recognized as anything callable that is *not* already a Command.
+        if cli is not None and not isinstance(cli, click.Command) and callable(cli):
             try:
                 cli = cli()
             except Exception:
@@ -400,7 +408,12 @@ class ClickMCP:
 
     # ── server construction and entry point ────────────────────────────────
 
-    def build_server(self, include: tuple[tuple[str, ...], ...] | None = None) -> MCPServer:
+    def build_server(
+        self,
+        include: tuple[tuple[str, ...], ...] | None = None,
+        *,
+        include_hidden: bool | None = None,
+    ) -> MCPServer:
         """Build an MCP server exposing the selected command subtrees.
 
         One typed tool per leaf command is generated from the Click tree here rather
@@ -412,9 +425,12 @@ class ClickMCP:
         :param include: command path prefixes to expose, or ``None`` to fall back to
             the constructor's ``include``. The escape hatches are registered either
             way when enabled.
+        :param include_hidden: whether to expose hidden commands and groups, or
+            ``None`` to fall back to the constructor's ``include_hidden``.
         :returns: the configured server.
         """
         effective = self.include if include is None else include
+        effective_hidden = self.include_hidden if include_hidden is None else include_hidden
         tools = generate_tools(
             cli=self.cli,
             invoke=self._runner,
@@ -422,6 +438,7 @@ class ClickMCP:
             exclude=self.exclude,
             include=effective,
             inherit_group_options=self.inherit_group_options,
+            include_hidden=effective_hidden,
             tool_prefix=self.tool_prefix,
         )
         if self.escape_hatches:
@@ -434,7 +451,9 @@ class ClickMCP:
 
         Command-line options override the constructor's transport settings, so a
         console script can bake in defaults and still let the user switch
-        transports at launch.
+        transports at launch. ``--groups`` and ``--include-hidden`` rebuild the
+        tool set when they differ from what was built at construction time; with
+        neither, the eager server is reused.
 
         :param argv: command-line arguments; ``sys.argv[1:]`` when ``None``.
         """
@@ -452,6 +471,12 @@ class ClickMCP:
                 "'browse,search,tools.creator'; each path selects its whole subtree. "
                 f"Omit to expose every command.{unfiltered}"
             ),
+        )
+        parser.add_argument(
+            "--include-hidden",
+            action=argparse.BooleanOptionalAction,
+            default=self.include_hidden,
+            help="also expose commands and groups marked hidden=True (default: %(default)s).",
         )
         parser.add_argument(
             "--transport",
@@ -505,7 +530,8 @@ class ClickMCP:
             ),
         )
         args = parser.parse_args(argv)
-        server = self.server if args.groups is None else self.build_server(args.groups)
+        rebuild = args.groups is not None or args.include_hidden != self.include_hidden
+        server = self.build_server(args.groups, include_hidden=args.include_hidden) if rebuild else self.server
 
         if args.transport == "stdio":
             server.run(transport="stdio")

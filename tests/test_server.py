@@ -203,7 +203,7 @@ def test_run_parses_groups(cli: click.Group) -> None:
     built: list[object] = []
     narrowed = FakeServer()
 
-    def fake_build(include=None):
+    def fake_build(include=None, *, include_hidden=None):
         built.append(include)
         return narrowed
 
@@ -216,6 +216,71 @@ def test_run_parses_groups(cli: click.Group) -> None:
     bridge.server = default
     bridge.run([])
     assert default.transports == ["stdio"]
+
+
+def test_run_include_hidden_rebuilds_only_when_it_changes(cli: click.Group) -> None:
+    """``--include-hidden`` rebuilds through ``build_server``; an unchanged value does not."""
+    bridge = ClickMCP(app="mycli", cli=cli, invoke=Recorder())
+    built: list[tuple[object, object]] = []
+    rebuilt = FakeServer()
+
+    def fake_build(include=None, *, include_hidden=None):
+        built.append((include, include_hidden))
+        return rebuilt
+
+    bridge.build_server = fake_build
+    bridge.run(["--include-hidden"])
+    assert built == [(None, True)]
+    assert rebuilt.transports == ["stdio"]
+
+    # Explicitly repeating the constructor's value needs no rebuild.
+    existing = FakeServer()
+    bridge.server = existing
+    bridge.run([])
+    assert built == [(None, True)]
+    assert existing.transports == ["stdio"]
+
+    # A constructor default of True can be turned off on the command line.
+    included = ClickMCP(app="mycli", cli=cli, invoke=Recorder(), include_hidden=True)
+    included.build_server = fake_build
+    included.run(["--no-include-hidden"])
+    assert built[-1] == (None, False)
+
+
+def test_include_hidden_exposes_hidden_tools() -> None:
+    """The constructor flag and ``build_server(include_hidden=...)`` both opt in."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    def visible() -> None:
+        """Visible."""
+
+    @cli.command(hidden=True)
+    def secret() -> None:
+        """Secret."""
+
+    default = ClickMCP(app="mycli", cli=cli, invoke=Recorder(), escape_hatches=False)
+    assert set(_tools(default.server)) == {"visible"}
+
+    exposed = ClickMCP(app="mycli", cli=cli, invoke=Recorder(), escape_hatches=False, include_hidden=True)
+    assert set(_tools(exposed.server)) == {"visible", "secret"}
+
+    rebuilt = default.build_server(include_hidden=True)
+    assert set(_tools(rebuilt)) == {"visible", "secret"}
+
+
+def test_plain_root_command_is_not_called_as_a_loader() -> None:
+    """A ``click.Command`` is callable, but it must be stored, not invoked, at construction."""
+
+    @click.command()
+    def mycli() -> None:
+        """Do it."""
+
+    bridge = ClickMCP(app="mycli", cli=mycli, invoke=Recorder(), escape_hatches=False)
+    assert "mycli" in _tools(bridge.server)
 
 
 def test_run_streamable_http_passes_options(cli: click.Group) -> None:

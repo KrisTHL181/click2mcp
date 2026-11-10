@@ -30,11 +30,12 @@ import inspect
 import logging
 import subprocess
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal  # Literal is a runtime value here, not an annotation
+from typing import TYPE_CHECKING, Annotated, Any, Literal  # Literal is a runtime value here, not an annotation
 
 import click
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
+from pydantic import Field
 
 from click2mcp._output import Output, shape_output
 
@@ -99,6 +100,14 @@ class ParamSpec:
     :param is_flag: whether this is a boolean flag, spelled without a value.
     :param multiple: whether the option may be repeated.
     :param variadic: whether the argument swallows every remaining token.
+    :param nargs: how many values one occurrence takes. ``1`` for an ordinary
+        parameter; a tuple option or a positional declared with ``nargs > 1`` takes
+        several and is exposed as a fixed-length tuple.
+    :param count: whether this is a ``count=True`` option, exposed as an integer and
+        spelled as one bare flag per increment.
+    :param hint: a description derived from the click type — allowed date/time
+        formats, path constraints, clamping bounds, or a case-insensitive choice —
+        copied into the parameter's schema.
     :param option: the long spelling (``"--json"``), for options.
     :param negative: the reversal of a dual flag (``"--no-markdown"``), if any.
     :param help: the CLI's own help text, kept for the schema of required params.
@@ -117,6 +126,9 @@ class ParamSpec:
     is_flag: bool = False
     multiple: bool = False
     variadic: bool = False
+    nargs: int = 1
+    count: bool = False
+    hint: str = ""
     option: str | None = None
     negative: str | None = None
     help: str = ""
@@ -173,17 +185,20 @@ def resolve_tool_prefix(app: str, tool_prefix: str | None) -> str:
 
 def generate_tools(
     *,
-    cli: click.Group | None,
+    cli: click.Command | None,
     invoke: Callable[[list[str]], subprocess.CompletedProcess[str]],
     app: str,
     exclude: frozenset[tuple[str, ...]] = frozenset(),
     include: tuple[tuple[str, ...], ...] | None = None,
     inherit_group_options: bool = True,
+    include_hidden: bool = False,
     tool_prefix: str | None = "",
 ) -> list[Tool]:
     """Build one typed MCP tool for every leaf command of ``cli``.
 
-    :param cli: the root command group, or ``None`` when it could not be loaded.
+    :param cli: the root command, or ``None`` when it could not be loaded. It may be
+        a :class:`click.Group` or a single leaf :class:`click.Command`; either way
+        one tool is generated per leaf.
     :param invoke: runs the CLI and returns the completed process; ``server._runner``.
     :param app: the CLI executable name.
     :param exclude: command paths to leave out — TUI and streaming commands, which
@@ -196,6 +211,9 @@ def generate_tools(
         the tools it was meant to select, not the server.
     :param inherit_group_options: whether options declared on ancestor groups are
         added to every leaf tool below them.
+    :param include_hidden: whether to expose commands and groups marked
+        ``hidden=True``. Off by default, matching click's own help output; a hidden
+        group prunes its whole subtree.
     :param tool_prefix: prefix for the generated tool names; ``""`` (the default)
         for none, ``None`` for ``f"{app}_"``. Normalized once by
         :func:`resolve_tool_prefix`.
@@ -214,7 +232,9 @@ def generate_tools(
     tools: list[Tool] = []
     claimed: dict[str, tuple[str, ...]] = {}
     matched: set[tuple[str, ...]] = set()
-    for path, command, groups in _iter_leaves(cli, ctx, exclude=exclude, include=include):
+    for path, command, groups in _iter_leaves(
+        cli, ctx, exclude=exclude, include=include, include_hidden=include_hidden
+    ):
         if include is not None:
             matched.update(prefix for prefix in include if path[: len(prefix)] == prefix)
         try:
@@ -244,6 +264,7 @@ def _iter_leaves(
     groups: tuple[click.Group, ...] = (),
     exclude: frozenset[tuple[str, ...]] = frozenset(),
     include: tuple[tuple[str, ...], ...] | None = None,
+    include_hidden: bool = False,
 ) -> Iterator[tuple[tuple[str, ...], click.Command, tuple[click.Group, ...]]]:
     """Walk a Click command tree, yielding every leaf command with its path and groups.
 
@@ -255,11 +276,17 @@ def _iter_leaves(
     :param exclude: command paths to skip, subtrees included.
     :param include: command path prefixes to restrict the walk to; ``None`` for
         every command. Groups that cannot contain a selected leaf are pruned.
+    :param include_hidden: whether to walk into commands marked ``hidden=True``. Off
+        by default, matching click's own help output; a hidden group is pruned with
+        its whole subtree. The root is never skipped, since it is not named on the
+        command line.
     :returns: an iterator of ``(path, command, groups)`` pairs. ``groups`` holds the
         ancestor :class:`click.Group` objects from the root group down to the leaf's
         direct parent; a group is appended when descending into it.
     """
     if path and path in exclude:
+        return
+    if path and getattr(command, "hidden", False) and not include_hidden:
         return
     if isinstance(command, click.Group):
         if include is not None and path and not _could_contain(path, include):
@@ -269,7 +296,9 @@ def _iter_leaves(
             child = command.get_command(ctx, name)
             if child is None:
                 continue
-            yield from _iter_leaves(child, ctx, (*path, name), child_groups, exclude, include)
+            yield from _iter_leaves(
+                child, ctx, (*path, name), child_groups, exclude, include, include_hidden=include_hidden
+            )
     elif _selected(path, include):
         yield path, command, groups
 
@@ -396,6 +425,8 @@ def _param_spec(param: click.Parameter, kwarg: str, level: int = 0) -> ParamSpec
     variadic = is_argument and param.nargs == -1
     multiple = bool(getattr(param, "multiple", False))
     is_flag = bool(getattr(param, "is_flag", False))
+    count = bool(getattr(param, "count", False))
+    nargs = 1 if variadic else max(int(getattr(param, "nargs", 1) or 1), 1)
 
     annotation = _annotation_for(param)
     if multiple or variadic:
@@ -440,6 +471,9 @@ def _param_spec(param: click.Parameter, kwarg: str, level: int = 0) -> ParamSpec
         is_flag=is_flag,
         multiple=multiple,
         variadic=variadic,
+        nargs=nargs,
+        count=count,
+        hint=_hint_for(param),
         option=option,
         negative=negative,
         # Arguments have no help text in click; only options do.
@@ -451,15 +485,128 @@ def _param_spec(param: click.Parameter, kwarg: str, level: int = 0) -> ParamSpec
 def _annotation_for(param: click.Parameter) -> Any:
     """Resolve the Python type for a click parameter.
 
-    A ``click.Choice`` becomes a ``Literal``, which is what makes pydantic publish
-    an ``enum`` instead of a bare string.
+    A tuple type — from ``type=(int, int)`` or ``nargs`` greater than one — becomes a
+    fixed-length ``tuple[...]``, heterogeneous element types included. A variadic
+    argument still resolves to its scalar type, because the caller wraps it in
+    ``list[...]``.
 
     :param param: the click parameter.
     :returns: the type object, ready to sit in a signature.
     """
-    if isinstance(param.type, click.Choice):
-        return Literal[tuple(str(choice) for choice in param.type.choices)]
-    return _TYPE_EXPRESSIONS.get(getattr(param.type, "name", ""), _FALLBACK_TYPE)
+    if isinstance(param.type, click.Tuple):
+        return tuple[tuple(_scalar_annotation(sub) for sub in param.type.types)]
+    nargs = getattr(param, "nargs", 1) or 1
+    if nargs > 1:
+        return tuple[(_scalar_annotation(param.type),) * nargs]
+    return _scalar_annotation(param.type)
+
+
+def _scalar_annotation(param_type: Any) -> Any:
+    """Resolve the Python type for one non-tuple click type.
+
+    A case-sensitive ``click.Choice`` becomes a ``Literal``, which is what makes
+    pydantic publish an ``enum`` instead of a bare string. A case-insensitive one
+    cannot: click accepts any casing and normalizes the value, so a ``Literal`` of the
+    declared spellings would reject legitimate input. Numeric ranges become
+    ``Annotated`` with their bounds, except clamping ranges — those accept
+    out-of-range input and clamp it, so hard schema bounds would lie.
+
+    :param param_type: a click type object.
+    :returns: the type object, ready to sit in a signature.
+    """
+    if isinstance(param_type, click.Choice):
+        if getattr(param_type, "case_sensitive", True):
+            return Literal[tuple(str(choice) for choice in param_type.choices)]
+        return str
+    if isinstance(param_type, click.IntRange):
+        return _ranged_annotation(int, param_type)
+    if isinstance(param_type, click.FloatRange):
+        return _ranged_annotation(float, param_type)
+    return _TYPE_EXPRESSIONS.get(getattr(param_type, "name", ""), _FALLBACK_TYPE)
+
+
+def _ranged_annotation(base: Any, param_type: Any) -> Any:
+    """Build a bounded annotation for a click numeric range.
+
+    A clamping range is returned bare: click accepts out-of-range values and clamps
+    them, so publishing a hard bound would reject calls click would happily run.
+
+    :param base: ``int`` or ``float``.
+    :param param_type: the ``click.IntRange`` or ``click.FloatRange``.
+    :returns: ``Annotated[base, Field(...)]`` when the range has a bound, else
+        ``base``.
+    """
+    if param_type.clamp:
+        return base
+    kwargs: dict[str, Any] = {}
+    if param_type.min is not None:
+        kwargs["gt" if param_type.min_open else "ge"] = param_type.min
+    if param_type.max is not None:
+        kwargs["lt" if param_type.max_open else "le"] = param_type.max
+    if not kwargs:
+        return base
+    return Annotated[base, Field(**kwargs)]
+
+
+def _hint_for(param: click.Parameter) -> str:
+    """Derive a short description from a click type's extra constraints.
+
+    The schema cannot express every constraint click enforces, and some constraints
+    it could express would be wrong to impose (clamping ranges, case-insensitive
+    choices). Those become a sentence copied into the parameter's description.
+
+    :param param: the click parameter.
+    :returns: the hint, or an empty string when the type carries nothing extra.
+    """
+    param_type = param.type
+    if isinstance(param_type, click.DateTime):
+        return "Date/time formats: " + ", ".join(param_type.formats)
+    if isinstance(param_type, click.Path):
+        return _path_hint(param_type)
+    if isinstance(param_type, (click.IntRange, click.FloatRange)):
+        if param_type.clamp:
+            return _clamp_hint(param_type)
+        return ""
+    if isinstance(param_type, click.Choice) and not getattr(param_type, "case_sensitive", True):
+        return "Case-insensitive choice: " + ", ".join(str(choice) for choice in param_type.choices)
+    return ""
+
+
+def _path_hint(param_type: click.Path) -> str:
+    """Describe a ``click.Path``'s existence and permission constraints.
+
+    :param param_type: the path type.
+    :returns: e.g. ``"existing directory (readable, writable)"``.
+    """
+    if param_type.file_okay and not param_type.dir_okay:
+        noun = "existing file" if param_type.exists else "file path"
+    elif param_type.dir_okay and not param_type.file_okay:
+        noun = "existing directory" if param_type.exists else "directory path"
+    else:
+        noun = "existing path" if param_type.exists else "path"
+    parts = [noun]
+    permissions = [name for name in ("readable", "writable") if getattr(param_type, name, False)]
+    if permissions:
+        parts.append(f"({', '.join(permissions)})")
+    if param_type.allow_dash:
+        parts.append("'-' allowed")
+    return " ".join(parts)
+
+
+def _clamp_hint(param_type: click.IntRange | click.FloatRange) -> str:
+    """Describe the bounds a clamping range applies.
+
+    :param param_type: the clamping range.
+    :returns: e.g. ``"Clamped to 0..10"``, ``"Clamped to at least 0"``, or an empty
+        string when the range has no bound.
+    """
+    if param_type.min is not None and param_type.max is not None:
+        return f"Clamped to {param_type.min}..{param_type.max}"
+    if param_type.min is not None:
+        return f"Clamped to at least {param_type.min}"
+    if param_type.max is not None:
+        return f"Clamped to at most {param_type.max}"
+    return ""
 
 
 def _is_unset(value: Any) -> bool:
@@ -490,8 +637,8 @@ def _tool_name(tool_prefix: str, path: tuple[str, ...], app: str) -> str:
     """
     body = "_".join(path).replace("-", "_")
     if not body:
-        # Defensive: the walk never yields an empty path, but the name must still
-        # be a usable identifier if it ever did.
+        # A bare root command has no path; it is named after the app (or the
+        # custom prefix), which is still a usable identifier.
         return tool_prefix.rstrip("_") or app
     return f"{tool_prefix}{body}"
 
@@ -505,7 +652,8 @@ def _description_for(app: str, path: tuple[str, ...], command: click.Command) ->
     :returns: the description text.
     """
     summary = command.get_short_help_str(limit=_DESCRIPTION_LIMIT) or " ".join(path)
-    return f"{summary}\n\nCLI: {app} {' '.join(path)} [ARGS] [OPTIONS]"
+    cli_path = " ".join((app, *path))
+    return f"{summary}\n\nCLI: {cli_path} [ARGS] [OPTIONS]"
 
 
 def _claim_name(spec: ToolSpec, claimed: dict[str, tuple[str, ...]], app: str) -> None:
@@ -553,7 +701,7 @@ def _build_tool(
         return None
 
     _strip_titles(tool.parameters)
-    _describe_required(tool, spec)
+    _describe_params(tool, spec)
     return tool
 
 
@@ -663,6 +811,8 @@ def _build_argv(spec: ToolSpec, values: dict[str, Any]) -> list[str]:
         value = values.get(param.kwarg)
         if param.variadic:
             positionals.extend(str(item) for item in value or ())
+        elif param.nargs > 1:
+            positionals.extend(str(item) for item in value or ())
         elif value is not None:
             positionals.append(str(value))
 
@@ -680,6 +830,14 @@ def _append_option(argv: list[str], param: ParamSpec, value: Any) -> None:
     :param param: the option to spell.
     :param value: the value the model supplied.
     """
+    if param.count:
+        # ``count=True`` is not a flag: click rejects ``--verbose=3``. It is also
+        # not repeatable in the ``multiple`` sense — the flag is emitted once per
+        # increment, and its default (usually 0) means "emit nothing".
+        times = 0 if value is None else max(int(value), 0)
+        if times != (param.default or 0):
+            argv.extend([param.option] * times)
+        return
     if value is None or value == param.default:
         return
     if param.is_flag:
@@ -687,7 +845,28 @@ def _append_option(argv: list[str], param: ParamSpec, value: Any) -> None:
         if flag is not None:
             argv.append(flag)
     elif param.multiple:
-        argv.extend(f"{param.option}={item}" for item in value)
+        for item in value:
+            _append_values(argv, param, item)
+    else:
+        _append_values(argv, param, value)
+
+
+def _append_values(argv: list[str], param: ParamSpec, value: Any) -> None:
+    """Append one valued option spelling, splitting a multi-value option.
+
+    Click accepts ``--point=1 2`` for a two-value option: the value after ``=`` is
+    the first, and the following tokens fill the rest of ``nargs``. Emitting them as
+    separate tokens is also what lets a negative number survive, since the first one
+    is glued to ``=`` and the rest are ordinary positional-looking tokens after it.
+
+    :param argv: the argv being built, mutated in place.
+    :param param: the option to spell; ``param.option`` is always set here.
+    :param value: one value: a scalar, or a sequence for ``nargs > 1``.
+    """
+    if param.nargs > 1:
+        items = [str(item) for item in value]
+        argv.append(f"{param.option}={items[0]}")
+        argv.extend(items[1:])
     else:
         argv.append(f"{param.option}={value}")
 
@@ -717,8 +896,13 @@ def _strip_titles(schema: Any) -> None:
             _strip_titles(value)
 
 
-def _describe_required(tool: Tool, spec: ToolSpec) -> None:
-    """Copy the CLI's help text into the schema of each required parameter.
+def _describe_params(tool: Tool, spec: ToolSpec) -> None:
+    """Describe parameters from the CLI's help text and their type constraints.
+
+    Required parameters copy the CLI's own help, as before. Any parameter — required
+    or optional — also carries its :attr:`ParamSpec.hint` when the type has one, so a
+    path's existence rule or a clamping range's bounds reach the model even though a
+    JSON Schema cannot express them. Optional parameters with neither are left alone.
 
     :param tool: the built tool, mutated in place. Argument validation reads
         ``fn_metadata.arg_model``, never ``parameters``, so this cannot affect it.
@@ -728,11 +912,14 @@ def _describe_required(tool: Tool, spec: ToolSpec) -> None:
     if not isinstance(properties, dict):
         return
     for param in spec.params:
-        if not param.required or not param.help:
+        parts = [param.help] if param.required and param.help else []
+        if param.hint:
+            parts.append(param.hint)
+        if not parts:
             continue
         schema = properties.get(param.kwarg)
         if isinstance(schema, dict):
-            schema["description"] = _shorten(param.help, _HELP_LIMIT)
+            schema["description"] = _shorten(" ".join(parts), _HELP_LIMIT)
 
 
 def _shorten(text: str, limit: int) -> str:
