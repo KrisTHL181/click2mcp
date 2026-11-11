@@ -7,7 +7,7 @@ import subprocess
 import click
 import pytest
 
-from click2mcp._output import compact_json, shape_output
+from click2mcp._output import compact_json, failure_message, shape_output
 from click2mcp.generator import generate_tools
 from click2mcp.server import ClickMCP
 
@@ -142,3 +142,51 @@ def test_stderr_fallback_is_data_too(cli: click.Group) -> None:
     tool = generate_tools(cli=cli, invoke=recorder, app="mycli")[0]
 
     assert tool.fn() == {"warning": "low disk"}
+
+
+def test_failure_message_reports_an_exit_code() -> None:
+    """A positive status becomes the first line, with the output below it."""
+    proc = subprocess.CompletedProcess(["show"], 2, "", "boom\n")
+
+    message = failure_message("mycli show", proc)
+
+    assert message.splitlines()[0] == "`mycli show` exited with code 2."
+    assert "boom" in message
+
+
+def test_failure_message_names_the_killing_signal() -> None:
+    """A negative status is a signal, reported by number and name."""
+    proc = subprocess.CompletedProcess(["show"], -9, "", "")
+
+    message = failure_message("mycli show", proc)
+
+    assert "was killed by signal 9" in message
+    assert "SIGKILL" in message
+
+
+def test_failure_message_includes_stdout_only() -> None:
+    """Output on stdout alone is included, without a label."""
+    proc = subprocess.CompletedProcess(["show"], 1, "partial result\n", "")
+
+    message = failure_message("mycli show", proc)
+
+    assert "partial result" in message
+    assert "stdout:" not in message
+    assert "stderr:" not in message
+
+
+def test_failure_message_labels_both_streams() -> None:
+    """Both streams are present and each is labeled."""
+    proc = subprocess.CompletedProcess(["show"], 1, "the output\n", "the error\n")
+
+    message = failure_message("mycli show", proc)
+
+    assert "stderr:\nthe error" in message
+    assert "stdout:\nthe output" in message
+
+
+def test_failure_message_handles_empty_output() -> None:
+    """Nothing captured still yields a complete message."""
+    proc = subprocess.CompletedProcess(["show"], 1, "", "")
+
+    assert failure_message("mycli show", proc) == "`mycli show` exited with code 1.\n(no output)"

@@ -16,12 +16,56 @@ real object, and only text that is not JSON stays a string.
 from __future__ import annotations
 
 import json
+import signal
+import subprocess
 from typing import Any
 
 #: What a command's output becomes: the parsed document for a JSON object or
 #: array, and the CLI's text otherwise. This is also the return annotation of
 #: every generated tool, since MCP derives the output schema from it.
 Output = str | dict[str, Any] | list[Any]
+
+
+def failure_message(command: str, proc: subprocess.CompletedProcess[str]) -> str:
+    """Describe a failed command so its own output reaches the client.
+
+    The MCP SDK replaces every exception that is not a :class:`ToolError` with a
+    generic message, so a non-zero exit has to be reported as one — and the CLI's
+    output has to travel inside that message rather than being discarded. A command
+    that exited carries its exit status; one killed by a signal carries the signal
+    number and name, since ``returncode`` is negative in that case and a bare
+    negative number would read as nonsense.
+
+    Both streams are included when both have text, each labeled so the reader can
+    tell an error from ordinary output. With only one stream the label is dropped,
+    and with neither a placeholder stands in.
+
+    :param command: the command line that failed, without surrounding backticks.
+    :param proc: the completed process.
+    :returns: the first line naming the failure, then the captured output.
+    """
+    if proc.returncode < 0:
+        number = -proc.returncode
+        try:
+            name = signal.Signals(number).name
+        except ValueError:
+            first = f"`{command}` was killed by signal {number}."
+        else:
+            first = f"`{command}` was killed by signal {number} ({name})."
+    else:
+        first = f"`{command}` exited with code {proc.returncode}."
+
+    stderr = (proc.stderr or "").strip()
+    stdout = (proc.stdout or "").strip()
+    if stderr and stdout:
+        body = f"stderr:\n{stderr}\nstdout:\n{stdout}"
+    elif stderr:
+        body = stderr
+    elif stdout:
+        body = stdout
+    else:
+        body = "(no output)"
+    return f"{first}\n{body}"
 
 
 def shape_output(text: str) -> Output:

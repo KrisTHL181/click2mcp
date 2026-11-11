@@ -331,6 +331,62 @@ def test_runner_routes_to_invoke_and_raises_tool_error(rich_cli: click.Group) ->
     assert "boom" in str(excinfo.value)
 
 
+def test_invoke_failure_is_a_descriptive_tool_error(rich_cli: click.Group) -> None:
+    """A runner that cannot spawn the CLI keeps its exception type and text."""
+
+    def invoke(tokens: list[str]) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError(2, "No such file or directory", "mycli")
+
+    tool = _tool(generate_tools(cli=rich_cli, invoke=invoke, app="mycli"), "all_types")
+
+    with pytest.raises(ToolError) as excinfo:
+        tool.fn(name="n", token="t")
+
+    message = str(excinfo.value)
+    assert "FileNotFoundError" in message
+    assert "No such file or directory" in message
+    assert "Error executing tool" not in message
+
+
+def test_nonzero_exit_includes_stdout_when_stderr_is_empty(rich_cli: click.Group) -> None:
+    """An error printed only to stdout is not discarded."""
+    recorder = Recorder(returncode=1, stdout="the stdout error", stderr="")
+    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "all_types")
+
+    with pytest.raises(ToolError) as excinfo:
+        tool.fn(name="n", token="t")
+
+    message = str(excinfo.value)
+    assert "the stdout error" in message
+    assert "stderr:" not in message
+
+
+def test_nonzero_exit_labels_both_streams(rich_cli: click.Group) -> None:
+    """When both streams carry text, each is labeled."""
+    recorder = Recorder(returncode=1, stdout="out text", stderr="err text")
+    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "all_types")
+
+    with pytest.raises(ToolError) as excinfo:
+        tool.fn(name="n", token="t")
+
+    message = str(excinfo.value)
+    assert "stderr:\nerr text" in message
+    assert "stdout:\nout text" in message
+
+
+def test_signal_death_is_reported(rich_cli: click.Group) -> None:
+    """A killed command names the signal rather than a negative exit code."""
+    recorder = Recorder(returncode=-9, stdout="", stderr="")
+    tool = _tool(generate_tools(cli=rich_cli, invoke=recorder, app="mycli"), "all_types")
+
+    with pytest.raises(ToolError) as excinfo:
+        tool.fn(name="n", token="t")
+
+    message = str(excinfo.value)
+    assert "signal 9" in message
+    assert "SIGKILL" in message
+
+
 def test_prompted_options_are_required() -> None:
     """A prompt can never be answered over MCP, so prompted options must be required."""
 
@@ -422,6 +478,31 @@ def test_empty_prefix_collision_skips_only_that_command(caplog: pytest.LogCaptur
 
     assert [tool.name for tool in tools] == ["a_b"]
     assert any("already used by" in record.message for record in caplog.records)
+
+
+def test_skipped_commands_produce_one_summary_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """Every skipped command is summarized once, naming both colliding paths."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command(name="a-b")
+    def dash() -> None:
+        """Dash."""
+
+    @cli.command(name="a_b")
+    def underscore() -> None:
+        """Underscore."""
+
+    with caplog.at_level(logging.WARNING, logger="click2mcp.generator"):
+        tools = generate_tools(cli=cli, invoke=Recorder(), app="mycli", tool_prefix="")
+
+    assert [tool.name for tool in tools] == ["a_b"]
+    summaries = [record.message for record in caplog.records if "were not exposed" in record.message]
+    assert len(summaries) == 1
+    assert "a-b" in summaries[0]
+    assert "a_b" in summaries[0]
 
 
 def _value_schema(property_schema: dict) -> dict:

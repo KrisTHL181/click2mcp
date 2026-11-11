@@ -470,6 +470,46 @@ def test_escape_hatch_errors_are_tool_errors(cli: click.Group) -> None:
         tools["mycli_run"].fn(args="admin secret")
 
 
+def test_unmatched_quote_in_run_is_a_tool_error(cli: click.Group) -> None:
+    """A shlex failure is reported as ToolError with the original text."""
+    bridge = ClickMCP(app="mycli", cli=cli, invoke=Recorder())
+    run_tool = _tools(bridge.server)["mycli_run"]
+
+    with pytest.raises(ToolError) as excinfo:
+        run_tool.fn(args="greet 'oops")
+
+    message = str(excinfo.value)
+    assert "No closing quotation" in message
+    assert "ValueError" in message
+
+
+def test_unmatched_quote_in_help_is_a_tool_error(cli: click.Group) -> None:
+    """The help escape hatch converts a shlex failure too."""
+    bridge = ClickMCP(app="mycli", cli=cli, invoke=Recorder())
+    help_tool = _tools(bridge.server)["mycli_help"]
+
+    with pytest.raises(ToolError) as excinfo:
+        help_tool.fn(path="'")
+
+    message = str(excinfo.value)
+    assert "No closing quotation" in message
+    assert "ValueError" in message
+
+
+def test_invoke_replaces_undecodable_output() -> None:
+    """Invalid bytes from a non-Python CLI are replaced, not raised as a decode error."""
+    bridge = ClickMCP(
+        app="mycli",
+        cli=None,
+        launcher=[sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff')"],
+    )
+
+    proc = bridge._invoke([])
+
+    assert proc.returncode == 0
+    assert "�" in proc.stdout
+
+
 def test_callable_cli_is_resolved_once(cli: click.Group) -> None:
     """A loader is called exactly once during construction."""
     calls: list[int] = []

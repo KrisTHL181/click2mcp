@@ -58,7 +58,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from mcp.server.transport_security import TransportSecuritySettings
 
-from click2mcp._output import Output, shape_output
+from click2mcp._output import Output, failure_message, shape_output
 from click2mcp.generator import generate_tools, resolve_tool_prefix
 
 if TYPE_CHECKING:
@@ -314,6 +314,11 @@ class ClickMCP:
             [*self._argv_prefix, *tokens],
             capture_output=True,
             text=True,
+            # Decode as UTF-8 with replacement rather than the locale's encoding:
+            # PYTHONIOENCODING only affects Python children, so invalid bytes from
+            # any other CLI must not turn a completed run into a UnicodeDecodeError.
+            encoding="utf-8",
+            errors="replace",
             env=env,
             # This process's own stdin is the JSON-RPC pipe when serving over stdio,
             # so the child is given /dev/null rather than a handle onto the protocol
@@ -341,15 +346,18 @@ class ClickMCP:
             :param path: space-separated command path, e.g. ``"search"`` or
                 ``"search question"``. Empty for the top level.
             :returns: the CLI's help text.
-            :raises ToolError: if the command exits non-zero.
+            :raises ToolError: if the command cannot be run or exits non-zero.
             """
-            tokens = shlex.split(path)
-            command = f"{app} {' '.join(tokens)} --help".strip()
-            proc = self._runner([*tokens, "--help"])
+            try:
+                tokens = shlex.split(path)
+                command = f"{app} {' '.join(tokens)} --help".strip()
+                proc = self._runner([*tokens, "--help"])
+            except ToolError:
+                raise
+            except Exception as exc:
+                raise ToolError(f"`{app} {path!r} --help` could not be run: {type(exc).__name__}: {exc}") from exc
             if proc.returncode != 0:
-                raise ToolError(
-                    f"`{command}` exited with code {proc.returncode}.\n{proc.stderr.strip() or '(no stderr)'}"
-                )
+                raise ToolError(failure_message(command, proc))
             return proc.stdout
 
         help_fn.__name__ = f"{app}_help"
@@ -372,11 +380,15 @@ class ClickMCP:
                 Quote arguments that contain spaces.
             :returns: the command's output, as the parsed object or array when the
                 output is a JSON document.
-            :raises ToolError: if no command is given, if the command is one that can
-                never finish over MCP (a full-screen terminal UI or an endless
-                stream), or if it exits non-zero.
+            :raises ToolError: if no command is given, if the command line cannot be
+                split, if the command is one that can never finish over MCP (a
+                full-screen terminal UI or an endless stream), or if it cannot be
+                run or exits non-zero.
             """
-            tokens = shlex.split(args)
+            try:
+                tokens = shlex.split(args)
+            except Exception as exc:
+                raise ToolError(f"`{app} run {args!r}` could not be parsed: {type(exc).__name__}: {exc}") from exc
             if not tokens:
                 raise ToolError(f"No command given. Call {app}_help() to discover commands.")
 
@@ -389,12 +401,14 @@ class ClickMCP:
                     f"run it in their own terminal instead."
                 )
 
-            proc = self._runner(tokens)
+            try:
+                proc = self._runner(tokens)
+            except ToolError:
+                raise
+            except Exception as exc:
+                raise ToolError(f"`{app} {' '.join(tokens)}` could not be run: {type(exc).__name__}: {exc}") from exc
             if proc.returncode != 0:
-                raise ToolError(
-                    f"`{app} {' '.join(tokens)}` exited with code {proc.returncode}.\n"
-                    f"{proc.stderr.strip() or '(no stderr)'}"
-                )
+                raise ToolError(failure_message(f"{app} {' '.join(tokens)}", proc))
 
             # Successful commands often warn on stderr; only surface it when stdout is
             # empty, so that JSON output stays clean and parseable.

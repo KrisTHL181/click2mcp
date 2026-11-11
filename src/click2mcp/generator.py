@@ -37,7 +37,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from pydantic import Field
 
-from click2mcp._output import Output, shape_output
+from click2mcp._output import Output, failure_message, shape_output
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -232,6 +232,7 @@ def generate_tools(
     tools: list[Tool] = []
     claimed: dict[str, tuple[str, ...]] = {}
     matched: set[tuple[str, ...]] = set()
+    skipped: list[tuple[tuple[str, ...], str]] = []
     for path, command, groups in _iter_leaves(
         cli, ctx, exclude=exclude, include=include, include_hidden=include_hidden
     ):
@@ -246,9 +247,15 @@ def generate_tools(
                 f"{app}-mcp: skipping `{app} {' '.join(path)}`, it cannot be exposed as a tool: {exc}",
                 exc_info=True,
             )
+            skipped.append((path, str(exc)))
             continue
-        if tool is not None:
-            tools.append(tool)
+        tools.append(tool)
+
+    if skipped:
+        logger.warning(
+            f"{app}-mcp: {len(skipped)} command(s) were not exposed: "
+            + "; ".join(f"`{app} {' '.join(path)}` ({reason})" for path, reason in skipped)
+        )
 
     if include is not None:
         for prefix in include:
@@ -679,26 +686,21 @@ def _build_tool(
     spec: ToolSpec,
     invoke: Callable[[list[str]], subprocess.CompletedProcess[str]],
     app: str,
-) -> Tool | None:
-    """Turn one spec into a :class:`Tool`, or skip it if it cannot be built.
+) -> Tool:
+    """Turn one spec into a :class:`Tool`.
 
-    One unusable command must not cost every other tool: the server is constructed
-    at startup, so a raise here would leave the MCP server unable to start at all.
+    One unusable command must not cost every other tool: any failure propagates to
+    :func:`generate_tools`, which logs it and skips just that command.
 
     :param spec: the command to expose.
     :param invoke: runs the CLI.
-    :param app: the CLI executable name used in log messages.
-    :returns: the tool, or ``None`` if building it failed.
+    :param app: the CLI executable name used in the runner's error messages.
+    :returns: the tool.
+    :raises Exception: if the parameters cannot form a function or the tool cannot
+        be built; the caller logs it and continues with the next command.
     """
-    try:
-        fn = _build_function(spec, _make_runner(spec, invoke, app))
-        tool = Tool.from_function(fn, name=spec.name, description=spec.description)
-    except Exception:
-        logger.warning(
-            f"{app}-mcp: skipping `{app} {' '.join(spec.path)}` ({spec.name}), could not build a tool for it",
-            exc_info=True,
-        )
-        return None
+    fn = _build_function(spec, _make_runner(spec, invoke, app))
+    tool = Tool.from_function(fn, name=spec.name, description=spec.description)
 
     _strip_titles(tool.parameters)
     _describe_params(tool, spec)
@@ -758,11 +760,16 @@ def _make_runner(
     """
 
     def run(**values: Any) -> Output:
-        argv = _build_argv(spec, values)
-        command = f"{app} " + " ".join(argv)
-        proc = invoke(argv)
+        try:
+            argv = _build_argv(spec, values)
+            command = f"{app} " + " ".join(argv)
+            proc = invoke(argv)
+        except ToolError:
+            raise
+        except Exception as exc:
+            raise ToolError(f"`{app} {' '.join(spec.path)}` could not be run: {type(exc).__name__}: {exc}") from exc
         if proc.returncode != 0:
-            raise ToolError(f"`{command}` exited with code {proc.returncode}.\n{proc.stderr.strip() or '(no stderr)'}")
+            raise ToolError(failure_message(command, proc))
         # A successful command often warns on stderr; only surface it when stdout is
         # empty, so JSON output stays parseable.
         if not proc.stdout.strip() and proc.stderr.strip():
