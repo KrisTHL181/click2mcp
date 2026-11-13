@@ -220,6 +220,66 @@ def test_name_collision_skips_only_that_command(caplog: pytest.LogCaptureFixture
     assert any("skipping" in record.message for record in caplog.records)
 
 
+def test_keyword_option_falls_back_to_click_name() -> None:
+    """``--in`` is a keyword; the declared click name ``in_duration`` is used."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.option("--in", "in_duration")
+    def schedule(in_duration) -> None:
+        """Schedule."""
+
+    recorder = Recorder()
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "schedule")
+
+    assert "in_duration" in inspect.signature(tool.fn).parameters
+    tool.fn(in_duration="5m")
+    assert recorder.calls[-1] == ["schedule", "--in=5m"]
+
+
+def test_bare_keyword_option_gets_an_underscore_suffix() -> None:
+    """A bare ``--in`` keeps ``in`` as its click name, so it is suffixed."""
+
+    @click.group()
+    def cli() -> None:
+        """Root."""
+
+    @cli.command()
+    @click.option("--in")
+    def schedule(**kwargs) -> None:
+        """Schedule."""
+
+    recorder = Recorder()
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "schedule")
+
+    assert "in_" in inspect.signature(tool.fn).parameters
+    tool.fn(in_="5m")
+    assert recorder.calls[-1] == ["schedule", "--in=5m"]
+
+
+def test_keyword_group_option_falls_back_to_click_name() -> None:
+    """An inherited group option with a keyword spelling also uses its click name."""
+
+    @click.group()
+    @click.option("--in", "in_duration")
+    def cli(in_duration) -> None:
+        """Root."""
+
+    @cli.command()
+    def run() -> None:
+        """Run."""
+
+    recorder = Recorder()
+    tool = _tool(generate_tools(cli=cli, invoke=recorder, app="mycli"), "run")
+
+    assert "in_duration" in inspect.signature(tool.fn).parameters
+    tool.fn(in_duration="5m")
+    assert recorder.calls[-1] == ["--in=5m", "run"]
+
+
 def test_exclude_and_include(caplog: pytest.LogCaptureFixture) -> None:
     """Exclude prunes subtrees; include selects them; a stray include only logs."""
 

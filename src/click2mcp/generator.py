@@ -27,6 +27,7 @@ injection as ``invoke``.
 from __future__ import annotations
 
 import inspect
+import keyword
 import logging
 import subprocess
 from dataclasses import dataclass
@@ -361,11 +362,12 @@ def _spec_for(
         if getattr(param, "hidden", False):
             continue
         kwarg = _preferred_kwarg(param)
-        if kwarg in taken:
-            # The long spelling is normally unique; fall back to click's own name
-            # rather than dropping the parameter.
-            kwarg = param.name
-        if not kwarg.isidentifier() or kwarg.startswith("_") or kwarg in taken:
+        if not _usable_kwarg(kwarg) or kwarg in taken:
+            # The long spelling is normally unique and usable, but a keyword such
+            # as ``--in`` cannot be a function parameter. Click's own name is the
+            # better fallback (``in_duration`` for ``--in``).
+            kwarg = _fallback_kwarg(param)
+        if not _usable_kwarg(kwarg) or kwarg in taken:
             raise RuntimeError(
                 f"cannot expose {' '.join(path)}: parameters {sorted(taken)} leave no usable name for {param.name!r}"
             )
@@ -382,15 +384,11 @@ def _spec_for(
                 if getattr(param, "hidden", False) or getattr(param, "is_eager", False):
                     continue
                 kwarg = _preferred_kwarg(param)
+                if not _usable_kwarg(kwarg):
+                    kwarg = _fallback_kwarg(param)
                 if kwarg in taken:
                     # Shadowed on purpose: the closer declaration is the one the model
                     # should see, so dropping this one is not an error.
-                    continue
-                if not kwarg.isidentifier() or kwarg.startswith("_"):
-                    logger.warning(
-                        f"{app}-mcp: skipping group option {param.name!r} of `{app} {' '.join(path)}`, "
-                        f"{kwarg!r} is not a usable argument name"
-                    )
                     continue
                 taken.add(kwarg)
                 params.append(_param_spec(param, kwarg, level=level))
@@ -401,6 +399,35 @@ def _spec_for(
         description=_description_for(app, path, command),
         params=tuple(params),
     )
+
+
+def _usable_kwarg(name: str) -> bool:
+    """Return whether a name can be used as a generated function parameter.
+
+    Python keywords pass :meth:`str.isidentifier` but are rejected by
+    :class:`inspect.Parameter`, so both checks are required. Private names are
+    excluded because pydantic treats them specially.
+
+    :param name: Candidate parameter name.
+    :returns: ``True`` for a non-private, non-keyword identifier.
+    """
+    return name.isidentifier() and not keyword.iskeyword(name) and not name.startswith("_")
+
+
+def _fallback_kwarg(param: click.Parameter) -> str:
+    """Return click's own parameter name, made usable for a Python signature.
+
+    A declared name such as ``in_duration`` is a better fallback than the option
+    spelling when that spelling is a keyword. A bare ``--in`` keeps ``in`` as its
+    click name, so underscores are appended until it can appear in a signature.
+
+    :param param: The click parameter.
+    :returns: A usable, non-private identifier.
+    """
+    name = param.name.lstrip("_") or "arg"
+    while not _usable_kwarg(name):
+        name = f"{name}_"
+    return name
 
 
 def _preferred_kwarg(param: click.Parameter) -> str:
