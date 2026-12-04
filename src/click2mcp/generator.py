@@ -36,9 +36,10 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal  # Literal is a runtim
 import click
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
+from mcp.types import CallToolResult
 from pydantic import Field
 
-from click2mcp._output import Output, failure_message, shape_output
+from click2mcp._output import Output, ResultHook, apply_result_hook, failure_message, shape_output
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -194,6 +195,7 @@ def generate_tools(
     inherit_group_options: bool = True,
     include_hidden: bool = False,
     tool_prefix: str | None = "",
+    result_hook: ResultHook | None = None,
 ) -> list[Tool]:
     """Build one typed MCP tool for every leaf command of ``cli``.
 
@@ -218,6 +220,11 @@ def generate_tools(
     :param tool_prefix: prefix for the generated tool names; ``""`` (the default)
         for none, ``None`` for ``f"{app}_"``. Normalized once by
         :func:`resolve_tool_prefix`.
+    :param result_hook: optional ``(tokens, output)`` hook run after a command
+        succeeds, able to return an :class:`~click2mcp._output.EnrichedResult` so
+        its extra MCP content blocks travel beside the normal output. The tool's
+        return annotation stays ``Output``, so the published output schema is
+        unchanged.
     :returns: the tools, in command-tree order. Empty if ``cli`` is ``None``, so the
         server still starts with its shell tools. A leaf that cannot be exposed costs
         exactly that one tool: the server calls this at construction time, so letting
@@ -242,7 +249,7 @@ def generate_tools(
         try:
             spec = _spec_for(path, command, groups, app, resolved, inherit_group_options)
             _claim_name(spec, claimed, app)
-            tool = _build_tool(spec, invoke, app)
+            tool = _build_tool(spec, invoke, app, result_hook)
         except Exception as exc:
             logger.warning(
                 f"{app}-mcp: skipping `{app} {' '.join(path)}`, it cannot be exposed as a tool: {exc}",
@@ -713,6 +720,7 @@ def _build_tool(
     spec: ToolSpec,
     invoke: Callable[[list[str]], subprocess.CompletedProcess[str]],
     app: str,
+    result_hook: ResultHook | None = None,
 ) -> Tool:
     """Turn one spec into a :class:`Tool`.
 
@@ -722,11 +730,12 @@ def _build_tool(
     :param spec: the command to expose.
     :param invoke: runs the CLI.
     :param app: the CLI executable name used in the runner's error messages.
+    :param result_hook: optional result hook passed through to the runner.
     :returns: the tool.
     :raises Exception: if the parameters cannot form a function or the tool cannot
         be built; the caller logs it and continues with the next command.
     """
-    fn = _build_function(spec, _make_runner(spec, invoke, app))
+    fn = _build_function(spec, _make_runner(spec, invoke, app, result_hook))
     tool = Tool.from_function(fn, name=spec.name, description=spec.description)
 
     _strip_titles(tool.parameters)
@@ -734,7 +743,10 @@ def _build_tool(
     return tool
 
 
-def _build_function(spec: ToolSpec, runner: Callable[..., Output]) -> Callable[..., Output]:
+def _build_function(
+    spec: ToolSpec,
+    runner: Callable[..., Output | CallToolResult],
+) -> Callable[..., Output | CallToolResult]:
     """Build the function whose signature becomes the tool's JSON Schema.
 
     Required parameters come first: Python does not allow a defaulted parameter
@@ -760,7 +772,7 @@ def _build_function(spec: ToolSpec, runner: Callable[..., Output]) -> Callable[.
         for param in ordered
     ]
 
-    def body(**values: Any) -> Output:
+    def body(**values: Any) -> Output | CallToolResult:
         return runner(**values)
 
     body.__name__ = spec.name
@@ -776,17 +788,20 @@ def _make_runner(
     spec: ToolSpec,
     invoke: Callable[[list[str]], subprocess.CompletedProcess[str]],
     app: str,
-) -> Callable[..., Output]:
+    result_hook: ResultHook | None = None,
+) -> Callable[..., Output | CallToolResult]:
     """Bind a spec to the subprocess plumbing, producing the tool's body.
 
     :param spec: the command to expose.
     :param invoke: runs the CLI.
     :param app: the CLI executable name used in the error message.
+    :param result_hook: optional ``(tokens, output)`` hook applied to a successful
+        command's shaped output. It is not consulted for failures.
     :returns: a callable taking the tool's arguments by keyword and returning the
         command's output.
     """
 
-    def run(**values: Any) -> Output:
+    def run(**values: Any) -> Output | CallToolResult:
         try:
             argv = _build_argv(spec, values)
             command = f"{app} " + " ".join(argv)
@@ -800,8 +815,10 @@ def _make_runner(
         # A successful command often warns on stderr; only surface it when stdout is
         # empty, so JSON output stays parseable.
         if not proc.stdout.strip() and proc.stderr.strip():
-            return shape_output(proc.stderr.strip())
-        return shape_output(proc.stdout)
+            output = shape_output(proc.stderr.strip())
+        else:
+            output = shape_output(proc.stdout)
+        return apply_result_hook(result_hook, argv, output)
 
     return run
 

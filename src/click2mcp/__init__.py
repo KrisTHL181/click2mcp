@@ -10,7 +10,8 @@ with the CLI's real names, types, defaults, and enums.
 
 from __future__ import annotations
 
+from click2mcp._output import EnrichedResult, ResultHook
 from click2mcp.generator import ParamSpec, ToolSpec, generate_tools
 from click2mcp.server import ClickMCP
 
-__all__ = ["ClickMCP", "ParamSpec", "ToolSpec", "generate_tools"]
+__all__ = ["ClickMCP", "EnrichedResult", "ParamSpec", "ResultHook", "ToolSpec", "generate_tools"]

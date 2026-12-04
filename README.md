@@ -88,6 +88,7 @@ hatches. `module="mycli.main"` is the fallback launcher used when no installed
 | `launcher` | `None` | Explicit argv prefix used to run the CLI. |
 | `env` | `None` | Extra child environment variables, merged over the defaults. |
 | `invoke` | `None` | Custom `(tokens) -> CompletedProcess[str]` runner; shared by typed tools and escape hatches. |
+| `result_hook` | `None` | Opt-in `(tokens, output)` hook run after a successful command. Returning an `EnrichedResult` adds MCP content blocks (images, audio) beside the normal output. See **Enriched results (images, audio)** under Behavior notes. |
 
 The launcher is resolved once, in this order: `launcher` verbatim, the console
 script next to the running interpreter, `shutil.which(app)`, then
@@ -150,6 +151,39 @@ returned compact when re-serialization shortens it. This applies to both the typ
 tools and `{app}_run`. Help text, logs, JSON Lines, and anything else that is not
 one complete JSON document passes through exactly as the CLI wrote it, and key
 order is preserved.
+
+**Enriched results (images, audio).** A `result_hook(tokens, output)` passed to
+`ClickMCP` (or `generate_tools`) runs after a successful command with the full CLI
+argv and the shaped output. Return an `EnrichedResult(value, content)` to add MCP
+content blocks beside the normal result: click2mcp then returns a
+`CallToolResult` whose `content` is a text block for `value` followed by the extra
+blocks, and whose `structuredContent` is `{"result": value}` — the same shape the
+generated tools advertise, so their output schema is unchanged. Return any other
+value (or the output itself) to replace the output without adding blocks.
+
+Strip any raw payload from `value` before returning it: an image's base64 belongs
+in the `ImageContent` block, not in the text or structured content.
+
+```python
+from mcp.types import ImageContent
+
+from click2mcp import ClickMCP, EnrichedResult
+
+
+def result_hook(tokens, output):
+    if tokens[:1] != ["chart"]:
+        return output
+    cleaned = {key: value for key, value in output.items() if key != "image"}
+    return EnrichedResult(
+        value=cleaned,
+        content=(ImageContent(type="image", data=output["image"], mime_type="image/png"),),
+    )
+
+
+bridge = ClickMCP(app="mycli", cli=cli, result_hook=result_hook)
+```
+
+The hook applies to the typed tools and `{app}_run`; `{app}_help` never runs it.
 
 **Runtime and exclusions.** A call returns when the child exits. There is no
 server-side timeout, and the child's stdin is `/dev/null`, so it cannot read the

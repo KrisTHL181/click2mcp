@@ -18,12 +18,77 @@ from __future__ import annotations
 import json
 import signal
 import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
+
+from mcp.types import CallToolResult, ContentBlock, TextContent
 
 #: What a command's output becomes: the parsed document for a JSON object or
 #: array, and the CLI's text otherwise. This is also the return annotation of
 #: every generated tool, since MCP derives the output schema from it.
 Output = str | dict[str, Any] | list[Any]
+
+
+@dataclass(frozen=True)
+class EnrichedResult:
+    """A command's output plus extra MCP content blocks (images, audio, ...).
+
+    The extra blocks sit beside the command's normal result rather than inside it:
+    :attr:`value` still becomes the text block and the structured content, so the
+    tool keeps its output schema, while :attr:`content` carries what that schema
+    cannot express — an image's base64 payload, for instance.
+
+    :param value: the command's output, with any raw payload the extra blocks carry
+        already stripped out, so base64 never enters the text or structured content.
+    :param content: MCP content blocks to append after the text block. Pass
+        :class:`mcp.types.ImageContent`, ``AudioContent``, and so on here.
+    """
+
+    value: Output
+    content: tuple[ContentBlock, ...] = ()
+
+
+#: A hook that may enrich a tool result: it receives the CLI argv that was run and
+#: the shaped output, and returns either the output unchanged (or a replacement
+#: value), or an :class:`EnrichedResult` when it has extra content blocks to add.
+ResultHook = Callable[[list[str], Output], Output | EnrichedResult]
+
+
+def apply_result_hook(
+    hook: ResultHook | None,
+    tokens: list[str],
+    output: Output,
+) -> Output | CallToolResult:
+    """Let a consumer enrich a tool result with extra MCP content blocks.
+
+    Without a hook the shaped output passes through untouched. A hook returning an
+    ordinary value replaces the output with it. A hook returning an
+    :class:`EnrichedResult` is turned into a :class:`CallToolResult`: a text block
+    for the value, the extra blocks after it, and ``structured_content`` wrapped as
+    ``{"result": value}`` so the SDK validates it against the ``{"result": ...}``
+    output schema the generated tools still advertise.
+
+    :param hook: the consumer's hook, or ``None`` to leave the output alone.
+    :param tokens: the CLI argv that produced ``output``, so the hook knows which
+        command ran and with which options.
+    :param output: the shaped command output.
+    :returns: the output, the hook's replacement, or a ready ``CallToolResult``.
+    """
+    if hook is None:
+        return output
+    hooked = hook(tokens, output)
+    if not isinstance(hooked, EnrichedResult):
+        return hooked
+    text = (
+        hooked.value
+        if isinstance(hooked.value, str)
+        else json.dumps(hooked.value, ensure_ascii=False, separators=(",", ":"))
+    )
+    return CallToolResult(
+        content=[TextContent(type="text", text=text), *hooked.content],
+        structured_content={"result": hooked.value},
+    )
 
 
 def failure_message(command: str, proc: subprocess.CompletedProcess[str]) -> str:

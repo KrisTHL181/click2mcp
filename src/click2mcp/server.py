@@ -50,7 +50,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import click
 from mcp.server import MCPServer
@@ -58,7 +58,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from mcp.server.transport_security import TransportSecuritySettings
 
-from click2mcp._output import Output, failure_message, shape_output
+from click2mcp._output import Output, ResultHook, apply_result_hook, failure_message, shape_output
 from click2mcp.generator import generate_tools, resolve_tool_prefix
 
 if TYPE_CHECKING:
@@ -153,6 +153,11 @@ class ClickMCP:
         defaults ``NO_COLOR=1``, ``TERM=dumb``, and ``PYTHONIOENCODING=utf-8``.
     :param invoke: custom subprocess runner ``(tokens) -> CompletedProcess[str]``.
         When given, the escape hatches and generated tools both use it.
+    :param result_hook: optional ``(tokens, output)`` hook run after a successful
+        command, for both the typed tools and ``{app}_run``. Returning an
+        :class:`~click2mcp._output.EnrichedResult` adds MCP content blocks (such as
+        images) beside the normal output, which becomes a ``CallToolResult`` with
+        ``structured_content={"result": value}``. ``{app}_help`` never runs it.
     :raises RuntimeError: at construction when no launcher can be resolved and no
         custom ``invoke`` was supplied.
     :raises ValueError: at construction when ``tool_prefix`` does not normalize to
@@ -184,6 +189,7 @@ class ClickMCP:
         launcher: Sequence[str] | None = None,
         env: Mapping[str, str] | None = None,
         invoke: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+        result_hook: ResultHook | None = None,
     ) -> None:
         self.app = app
         # Resolved once here, not per tool: the prefix is fixed for the server's life.
@@ -205,6 +211,7 @@ class ClickMCP:
         self.allowed_hosts = tuple(allowed_hosts) if allowed_hosts is not None else None
         self._launcher = list(launcher) if launcher is not None else None
         self._env = dict(env or {})
+        self.result_hook = result_hook
 
         # A click.Command is itself callable — calling one runs the CLI — so a loader
         # is recognized as anything callable that is *not* already a Command.
@@ -413,9 +420,13 @@ class ClickMCP:
             # Successful commands often warn on stderr; only surface it when stdout is
             # empty, so that JSON output stays clean and parseable.
             if not proc.stdout.strip() and proc.stderr.strip():
-                return shape_output(proc.stderr.strip())
-
-            return shape_output(proc.stdout)
+                output = shape_output(proc.stderr.strip())
+            else:
+                output = shape_output(proc.stdout)
+            # The annotation stays ``Output`` on purpose: it is what publishes the
+            # escape hatch's output schema. A hook may still hand back a
+            # ``CallToolResult``, which the SDK recognises at call time.
+            return cast("Output", apply_result_hook(self.result_hook, tokens, output))
 
         run_fn.__name__ = f"{app}_run"
         return Tool.from_function(run_fn, name=f"{app}_run", description=self.run_description)
@@ -454,6 +465,7 @@ class ClickMCP:
             inherit_group_options=self.inherit_group_options,
             include_hidden=effective_hidden,
             tool_prefix=self.tool_prefix,
+            result_hook=self.result_hook,
         )
         if self.escape_hatches:
             tools.append(self._help_tool())
