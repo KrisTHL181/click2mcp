@@ -4,6 +4,11 @@ name: publish
 # workflow file before the first run: PyPI project `click2mcp` -> GitHub
 # publisher -> KrisTHL181/click2mcp -> publish.yml. Publish order for the
 # toolkits that depend on click2mcp: click2mcp first, then the toolkits.
+#
+# A `v*` tag publishes to PyPI and creates the matching GitHub Release in one
+# run. The release body is generated from the commits since the previous tag by
+# .github/scripts/release_notes.py; without an LLM it degrades to a grouped
+# commit list rather than failing.
 on:
   push:
     tags:
@@ -15,8 +20,9 @@ on:
         required: false
 
 permissions:
-  id-token: write   # trusted publishing (OIDC)
-  contents: read
+  contents: write      # create the GitHub Release
+  pull-requests: read  # let the notes script read merged PR descriptions
+  id-token: write      # PyPI trusted publishing (OIDC) and build attestations
 
 jobs:
   publish:
@@ -28,10 +34,49 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: pip install build
+      - run: pip install build twine
       - name: Use the manual version when one was given
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}
         run: echo "SETUPTOOLS_SCM_PRETEND_VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
       - run: python -m build
+      - run: python -m twine check dist/*
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          attestations: true   # SLSA provenance; needs id-token: write
+      - name: Generate release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        continue-on-error: true   # a notes failure must not block the release; the script always writes a usable file
+        timeout-minutes: 5        # without this, a hung urllib call would run until the job's six-hour limit
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_API_BASE: ${{ vars.LLM_API_BASE }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          GH_TOKEN: ${{ github.token }}   # only to read merged PR descriptions; degrades to commit subjects
+        run: |
+          # A failed step earlier in the same run may have left a partial file.
+          rm -f release_notes.md
+          # Derive the tag from GITHUB_REF: GITHUB_REF_NAME truncates tags that contain a slash.
+          TAG="${GITHUB_REF#refs/tags/}"
+          python .github/scripts/release_notes.py --tag "$TAG" --output release_notes.md
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          # The step above is best effort, but the release body must never be empty.
+          if [ ! -s release_notes.md ]; then
+            printf '> Release notes could not be generated for this tag.\n' > release_notes.md
+            {
+              echo "### Release notes"
+              echo
+              echo "The notes script produced no output, so this release carries a placeholder body."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # --verify-tag is a cheap self-check: on a mismatch this fails instead of
+          # letting gh create a release on the default branch's HEAD.
+          gh release create "$TAG" dist/*.tar.gz dist/*.whl \
+            --title "$TAG" \
+            --verify-tag \
+            --notes-file release_notes.md
