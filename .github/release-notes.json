@@ -1,0 +1,6 @@
+{
+  "name": "click2mcp",
+  "kind": "Python library",
+  "description": "it turns a Click command-line interface into a typed MCP server, exposing one tool per leaf command. Each tool takes its name, types, defaults, and allowed values from the Click parameters, returns JSON output as structured data, and can be served over stdio or Streamable HTTP.",
+  "example": "`hidden=True` commands are now skipped by default, matching what Click's own help omits"
+}
